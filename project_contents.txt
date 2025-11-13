@@ -1,0 +1,918 @@
+================================================================================
+PAYMENT GATEWAY PROJECT - COMPLETE FILE CONTENTS
+================================================================================
+Generated: Complete project file dump with paths and content
+================================================================================
+
+================================================================================
+FILE: Makefile
+================================================================================
+
+.PHONY: up down build-router build-connector run-router run-connector migrate clean reset-data logs ps status logs-on-error restart refresh images prune kafka-console help
+
+# ---------------------------------------------
+# ⚙️ Configuration Variables
+# ---------------------------------------------
+NETWORK=payment-gateway_default
+PG_DSN=host=postgres user=postgres password=postgres dbname=payments_dev sslmode=disable
+
+# ---------------------------------------------
+# 🚀 Stack Lifecycle Commands
+# ---------------------------------------------
+
+# Start all containers
+up:
+	@echo "🚀 Starting local Payment Gateway stack..."
+	docker compose -f infra/docker-compose.yml up -d
+	@echo "⏳ Waiting for containers to initialize..."
+	sleep 8
+	@echo "🔍 Checking container health..."
+	@if docker compose -f infra/docker-compose.yml ps | grep -E 'Exit|unhealthy'; then \
+		echo "\n❌ Some services failed to start properly! Fetching logs...\n"; \
+		$(MAKE) logs-on-error; \
+	else \
+		echo "\n✅ All services are running healthy!"; \
+		$(MAKE) status; \
+	fi
+
+# Stop and remove containers (with volumes)
+down:
+	@echo "🛑 Stopping and removing containers..."
+	docker compose -f infra/docker-compose.yml down -v --remove-orphans
+
+# Rebuild all services
+build:
+	@echo "🏗️ Building all images..."
+	docker compose -f infra/docker-compose.yml build
+
+# Rebuild all services without removing volumes
+refresh:
+	@echo "🔄 Refreshing all containers..."
+	docker compose -f infra/docker-compose.yml down --remove-orphans
+	docker compose -f infra/docker-compose.yml up -d
+	sleep 5
+	$(MAKE) status
+
+# Restart everything cleanly (rebuild with no cache)
+restart:
+	@echo "♻️ Restarting stack gracefully..."
+	docker compose -f infra/docker-compose.yml down --remove-orphans
+	docker compose -f infra/docker-compose.yml build --no-cache
+	docker compose -f infra/docker-compose.yml up -d
+	@echo "⏳ Waiting for containers to restart..."
+	sleep 5
+	$(MAKE) status
+
+# Wipe all data volumes and restart clean
+reset-data:
+	@echo "🗑️ Resetting all data volumes..."
+	docker compose -f infra/docker-compose.yml down -v --remove-orphans
+	docker volume prune -f
+	docker compose -f infra/docker-compose.yml up -d
+	sleep 5
+	$(MAKE) status
+
+# ---------------------------------------------
+# 🧱 Service Builds and Manual Runs
+# ---------------------------------------------
+
+# Build individual service images
+build-router:
+	@echo "🏗️ Building router service image..."
+	docker build -t pg-router ./services/router-service
+
+build-connector:
+	@echo "🏗️ Building connector mock service image..."
+	docker build -t pg-connector ./services/connector-mock
+
+# ---------------------------------------------
+# 🛑 Stop individual service containers
+# ---------------------------------------------
+
+stop-router:
+	@echo "🛑 Stopping router service container..."
+	-docker stop pg-router:latest || echo "No running router container found"
+
+stop-connector:
+	@echo "🛑 Stopping connector service container..."
+	-docker stop pg-connector:latest || echo "No running connector container found"
+
+# ---------------------------------------------
+# 🗑️ Remove individual service containers
+# ---------------------------------------------
+
+rm-router:
+	@echo "🗑️ Removing router service container..."
+	-docker rm pg-router:latest || echo "No router container to remove"
+	-docker rmi pg-router:latest || echo "No router image to remove"
+
+rm-connector:
+	@echo "🗑️ Removing connector service container..."
+	-docker rm pg-connector:latest || echo "No connector container to remove"
+	-docker rmi pg-connector:latest || echo "No connector image to remove"
+
+# ---------------------------------------------
+# 🔄 Combined commands
+# ---------------------------------------------
+
+rebuild-router: stop-router rm-router build-router
+	@echo "♻️ Router service rebuilt successfully"
+
+rebuild-connector: stop-connector rm-connector build-connector
+	@echo "♻️ Connector service rebuilt successfully"
+
+
+# Run containers independently (for debugging)
+# ▶️ Run router service (build if not exists)
+run-router:
+	@echo "▶️ Running router service container..."
+	@if [ -z "$$(docker images -q pg-router 2>/dev/null)" ]; then \
+		echo "⚠️ pg-router image not found. Building first..."; \
+		$(MAKE) build-router; \
+	fi
+	docker run --rm --network $(NETWORK) -e PG_DSN="$(PG_DSN)" -p 8090:8090 pg-router
+
+# ▶️ Run connector service (build if not exists)
+run-connector:
+	@echo "▶️ Running connector mock service container..."
+	@if [ -z "$$(docker images -q pg-connector 2>/dev/null)" ]; then \
+		echo "⚠️ pg-connector image not found. Building first..."; \
+		$(MAKE) build-connector; \
+	fi
+	docker run --rm --network $(NETWORK) -e PG_DSN="$(PG_DSN)" pg-connector
+
+
+# ---------------------------------------------
+# 🧾 Database Utilities
+# ---------------------------------------------
+
+# Apply SQL migrations
+migrate:
+	@echo "📜 Applying SQL migration..."
+	docker compose -f infra/docker-compose.yml exec -T postgres bash -c \
+	"psql -U postgres -d payments_dev -f /db/migrations/001_create_payments.sql"
+	@echo "✅ SQL migration applied"
+
+# ---------------------------------------------
+# 🧹 Logs & Cleanup
+# ---------------------------------------------
+
+# Show live logs
+logs:
+	@echo "🪵 Showing logs..."
+	docker compose -f infra/docker-compose.yml logs -f
+
+# Show logs only for failed/unhealthy containers
+logs-on-error:
+	@echo "📋 Showing last 30 log lines for failed containers...\n"
+	@docker compose -f infra/docker-compose.yml ps --format json | jq -r '.[] | select(.State=="exited" or .Health=="unhealthy") | .Service' | while read svc; do \
+		echo "🧱 Logs for $$svc:"; \
+		docker compose -f infra/docker-compose.yml logs --tail=30 $$svc; \
+		echo "\n--------------------------------------\n"; \
+	done
+
+# Remove stopped containers
+clean:
+	@echo "🧼 Removing stopped containers..."
+	docker container prune -f
+
+# Remove everything (containers, images, networks)
+prune:
+	@echo "🔥 Removing ALL stopped containers, networks, and dangling images..."
+	docker system prune -a -f
+
+# List Docker images
+images:
+	@echo "🖼️ Listing all pulled images..."
+	docker images
+
+# ---------------------------------------------
+# 🔍 Status & Monitoring
+# ---------------------------------------------
+
+# List running containers
+ps:
+	docker compose -f infra/docker-compose.yml ps
+
+# Show service health summary
+status:
+	@echo "🔎 Checking service status..."
+	@docker compose -f infra/docker-compose.yml ps
+	@echo "\n🟢 Verifying key ports:"
+	@echo "Postgres: " && nc -z localhost 5432 && echo "✅ Up" || echo "❌ Down"
+	@echo "Redis: " && nc -z localhost 6379 && echo "✅ Up" || echo "❌ Down"
+	@echo "Redpanda: " && nc -z localhost 9092 && echo "✅ Up" || echo "❌ Down"
+	@echo "MinIO: " && nc -z localhost 9000 && echo "✅ Up" || echo "❌ Down"
+	@echo "Adminer: " && nc -z localhost 8080 && echo "✅ Up" || echo "❌ Down"
+	@echo "pgAdmin: " && nc -z localhost 5050 && echo "✅ Up" || echo "❌ Down"
+	@echo "Redpanda Console: " && nc -z localhost 8081 && echo "✅ Up" || echo "❌ Down"
+	@echo "Router: " && nc -z localhost 8090 && echo "✅ Up" || echo "❌ Down"
+	@echo "Connector: " && nc -z localhost 8090 && echo "✅ Up" || echo "❌ Down"
+	@echo "\n✅ Status check complete."
+
+# ---------------------------------------------
+# 🧭 Kafka / Redpanda Console
+# ---------------------------------------------
+
+kafka-console:
+	@echo "💻 Opening Redpanda Console (Kafka UI)..."
+	@if command -v xdg-open >/dev/null 2>&1; then \
+		xdg-open http://localhost:8080; \
+	elif command -v open >/dev/null 2>&1; then \
+		open http://localhost:8080; \
+	else \
+		echo "Please open http://localhost:8080 manually in your browser."; \
+	fi
+
+# ---------------------------------------------
+# 🆘 Help Section
+# ---------------------------------------------
+
+help:
+	@echo "🧭 Available commands:"
+	@echo ""
+	@echo "🚀 Stack Management:"
+	@echo "  make up              - Start all containers"
+	@echo "  make down            - Stop and remove containers (with volumes)"
+	@echo "  make restart         - Restart the environment with rebuild"
+	@echo "  make refresh         - Restart containers without rebuild"
+	@echo "  make reset-data      - Reset all data volumes and restart clean"
+	@echo ""
+	@echo "🏗️  Service Management:"
+	@echo "  make build           		- Build all service images"
+	@echo "  make build-router    		- Build only router image"
+	@echo "  make build-connector 		- Build only connector mock image"
+	@echo "  make run-router      		- Run router manually (standalone)"
+	@echo "  make run-connector   		- Run connector manually (standalone)"
+	@echo "  make stop-router     		- Stop router service container"
+	@echo "  make stop-connector  		- Stop connector service container"
+	@echo "  make rm-router          	- Remove router service container"
+	@echo "  make rm-connector       	- Remove connector service container"
+	@echo "  make rebuild-router     	- Stop, remove, and rebuild router service"
+	@echo "  make rebuild-connector  	- Stop, remove, and rebuild connector service"
+	@echo ""
+	@echo "🧾 Database Utilities:"
+	@echo "  make migrate         - Apply SQL migrations"
+	@echo ""
+	@echo "📊 Monitoring & Debugging:"
+	@echo "  make ps              - List running containers"
+	@echo "  make status          - Check service health and key ports"
+	@echo "  make logs            - Tail logs for all services"
+	@echo "  make logs-on-error   - Show last logs for unhealthy containers"
+	@echo ""
+	@echo "🧹 Cleanup & System Maintenance:"
+	@echo "  make images          - List all pulled Docker images"
+	@echo "  make clean           - Remove stopped containers"
+	@echo "  make prune           - Remove all unused containers, networks, images"
+	@echo ""
+	@echo "🧭 Kafka / UI Tools:"
+	@echo "  make kafka-console   - Open Redpanda Console in browser"
+	@echo ""
+	@echo "✅ Use 'make <command>' to run any of the above."
+
+
+================================================================================
+FILE: README.md
+================================================================================
+
+# Payment Gateway Local Development
+
+This repository contains a local development setup for a Payment Gateway system.
+It includes core services, supporting infrastructure, and tooling for testing, development, and learning.
+
+---
+
+## Project Structure
+
+```
+.
+├── Makefile                  # CLI helper commands for build, up, down, logs, etc.
+├── README.md                 # This documentation
+├── clean.sh                  # Script to cleanup containers, images, volumes
+├── infra/
+│   └── docker-compose.yml        # Local stack (Postgres, Redis, Redpanda, MinIO, Adminer)
+├── ops/
+│   └── k6-scripts/
+│   └── monitoring/
+├── db/
+│   └── migrations/
+│       └── 001_create_payments.sql  # Database schema
+└── services/
+    ├── connector-mock/       # Mock downstream connector service (Go)
+    │   ├── Dockerfile
+    │   ├── go.mod
+    │   └── main.go
+    └── router-service/       # Core router / gateway service (Go)
+        ├── Dockerfile
+        ├── go.mod
+        └── main.go
+```
+
+---
+
+## Services Overview
+
+| Component         | Tech        | Purpose                                                                 |
+|-------------------|-------------|-------------------------------------------------------------------------|
+| Router Service    | Go          | Routes requests, publishes events to Kafka, stores transactions in Postgres |
+| Connector Mock    | Go          | Simulates downstream payment APIs for testing |
+| Postgres          | Docker v17  | Stores transaction and user data |
+| Redis             | Docker 7.4  | Caching & async queues |
+| Redpanda (Kafka)  | Docker      | Event streaming for payments |
+| Redpanda Console  | Docker      | Dashboard to monitor Kafka topics & messages |
+| MinIO             | Docker      | Local S3-compatible storage for uploads |
+| Adminer           | Docker      | Web GUI for Postgres database |
+
+---
+
+## Prerequisites
+
+- Docker & docker compose -f infra/docker-compose.yml v2+
+- Make (optional but recommended)
+- (Optional) Go 1.21+ if you want to run services directly
+
+---
+
+## Local Development Setup
+
+### 1. Clone the repository
+
+```bash
+git clone <your_repo_url>
+cd <your_repo_name>
+```
+
+### 2. Start the stack
+
+```bash
+make up
+```
+
+Or directly:
+
+```bash
+docker compose -f infra/docker-compose.yml up -d
+```
+
+This will start:
+
+- Postgres 17 (5432)
+- Redis 7.4 (6379)
+- Redpanda (Kafka) (9092)
+- Redpanda Console (8081)
+- MinIO (9000 / console 9001)
+- Adminer (8080)
+
+### 3. Verify services
+
+| Service          | URL                      | Credentials              |
+|------------------|--------------------------|--------------------------|
+| Adminer          | <http://localhost:8080>    | postgres / postgres      |
+| Redpanda Console | <http://localhost:8081>    | (no auth)                |
+| MinIO Console    | <http://localhost:9001>    | minioadmin / minioadmin  |
+| Postgres         | localhost:5432           | DB: payments_dev         |
+| Redis            | localhost:6379           | —                        |
+
+### 4. Build Go services
+
+```bash
+make build-router
+make build-connector
+```
+
+### 5. Run services
+
+```bash
+make run-router
+make run-connector
+```
+
+Services will connect automatically to your Docker network.
+
+### 6. Apply database migrations
+
+```bash
+make migrate
+```
+
+This runs `db/migrations/001_create_payments.sql` in Postgres.
+
+### 7. Kafka / Redpanda Console
+
+```bash
+make kafka-console
+```
+
+Opens the Kafka UI in your default browser.
+
+### 8. Logs & status
+
+- **Show all logs:**
+
+  ```bash
+  make logs
+  ```
+
+- **Show container status:**
+
+  ```bash
+  make ps
+  make status
+  ```
+
+- **Show logs only for failed containers:**
+
+  ```bash
+  make logs-on-error
+  ```
+
+### 9. Clean up
+
+- **Stop everything:**
+
+  ```bash
+  make down
+  ```
+
+- **Full cleanup (containers, images, volumes):**
+
+  ```bash
+  ./clean.sh
+  ```
+
+- **Remove all stopped containers only:**
+
+  ```bash
+  make clean
+  ```
+
+- **Remove everything (⚠️ use carefully):**
+
+  ```bash
+  make prune
+  ```
+
+---
+
+## Makefile Helpers
+
+You can run:
+
+- `make up` - Start all containers
+- `make down` - Stop all containers
+- `make restart` - Rebuild & restart
+- `make refresh` - Restart without rebuild
+- `make build` - Build all service images
+- `make build-router` - Build router image only
+- `make build-connector` - Build connector image only
+- `make run-router` - Run router manually
+- `make run-connector` - Run connector manually
+- `make migrate` - Apply migrations
+- `make logs` - View all logs
+- `make ps` - Show container status
+- `make images` - List all Docker images
+- `make kafka-console` - Open Redpanda Kafka console in browser
+
+---
+
+## Next Steps
+
+1. Wire router-service → Postgres & Redis → Redpanda
+2. Test event flow with connector-mock
+3. Gradually add Rails frontend or admin interface
+4. Layer in additional microservices for payments, wallets, FX, etc.
+
+---
+
+Happy coding! 🚀
+
+
+================================================================================
+FILE: clean.sh
+================================================================================
+
+#!/bin/bash
+set -e
+
+echo "🧩 Stopping and removing all containers..."
+docker compose -f infra/docker-compose.yml down -v --remove-orphans || true
+
+echo "🧹 Removing all Docker images..."
+docker rmi -f $(docker images -aq) || true
+
+echo "🗑️ Pruning system (dangling images, cache, volumes)..."
+docker system prune -a --volumes -f
+
+echo "📦 Pulling latest images..."
+docker compose -f infra/docker-compose.yml pull
+
+echo "🚀 Starting fresh containers..."
+docker compose -f infra/docker-compose.yml up -d
+
+echo "✅ Cleanup & rebuild complete!"
+
+
+================================================================================
+FILE: infra/docker-compose.yml
+================================================================================
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: payments_dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/migrations:/db/migrations
+
+  redis:
+    image: redis:7.4
+    ports:
+      - "6379:6379"
+
+  redpanda:
+    image: redpandadata/redpanda:latest
+    container_name: redpanda
+    restart: unless-stopped
+    ports:
+      - "9092:9092"
+      - "9644:9644"
+    command:
+      - redpanda start
+      - --smp 1
+      - --overprovisioned
+      - --node-id 0
+      - --kafka-addr 0.0.0.0:9092
+      - --advertise-kafka-addr redpanda:9092
+
+  redpanda-console:
+    image: docker.redpanda.com/redpandadata/console:latest
+    container_name: redpanda-console
+    restart: unless-stopped
+    ports:
+      - "8081:8080"
+    environment:
+      - KAFKA_BROKERS=redpanda:9092
+      - KAFKA_TLS_ENABLED=false
+      - CONNECT_ENABLED=false
+    depends_on:
+      - redpanda
+
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web console
+    volumes:
+      - miniodata:/data
+
+  adminer:
+    image: adminer:latest
+    container_name: adminer
+    restart: always
+    ports:
+      - "8080:8080"
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+
+
+================================================================================
+FILE: db/migrations/001_create_payments.sql
+================================================================================
+
+CREATE TABLE IF NOT EXISTS payments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  idempotency_key varchar(255),
+  merchant_id varchar(255),
+  amount_bigint bigint NOT NULL,
+  currency varchar(10) NOT NULL,
+  payment_method JSONB,
+  status varchar(50) NOT NULL DEFAULT 'pending',
+  provider_ref varchar(255),
+  created_at timestamptz DEFAULT now(),
+  updated_at timestamptz DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_payments_idempotency ON payments(idempotency_key);
+CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status);
+
+
+================================================================================
+FILE: services/connector-mock/main.go
+================================================================================
+
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"log"
+	"math/rand"
+	"os"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+type Payment struct {
+	ID     string
+	Amount int64
+}
+
+func main() {
+	pg := os.Getenv("PG_DSN")
+	if pg == "" {
+		pg = "host=postgres user=postgres password=postgres dbname=payments_dev sslmode=disable"
+	}
+	db, err := sql.Open("postgres", pg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	for {
+		processPending(db)
+		time.Sleep(2 * time.Second)
+	}
+}
+
+func processPending(db *sql.DB) {
+	rows, err := db.Query("SELECT id, amount_bigint, payment_method FROM payments WHERE status = 'pending' LIMIT 10")
+	if err != nil {
+		log.Println("query:", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var amount int64
+		var pm json.RawMessage
+		if err := rows.Scan(&id, &amount, &pm); err != nil {
+			log.Println("scan:", err)
+			continue
+		}
+		// simulate provider call (random success/fail)
+		time.Sleep(200 * time.Millisecond)
+		if rand.Intn(100) < 90 { // 90% success rate
+			_, err := db.Exec("UPDATE payments SET status=$1, provider_ref=$2, updated_at=now() WHERE id=$3", "succeeded", "mock_provider_"+id, id)
+			if err != nil {
+				log.Println("update success:", err)
+			} else {
+				log.Println("payment succeeded:", id)
+			}
+		} else {
+			_, err := db.Exec("UPDATE payments SET status=$1, provider_ref=$2, updated_at=now() WHERE id=$3", "failed", "mock_provider_"+id, id)
+			if err != nil {
+				log.Println("update fail:", err)
+			} else {
+				log.Println("payment failed:", id)
+			}
+		}
+	}
+}
+
+
+================================================================================
+FILE: services/connector-mock/Dockerfile
+================================================================================
+
+# ===============================================
+# Stage 1: Builder — Compile Go binary
+# ===============================================
+FROM golang:1.21-alpine AS builder
+
+# Install git and ca-certificates (required for fetching Go modules)
+RUN apk add --no-cache git ca-certificates
+
+# Set working directory inside container
+WORKDIR /app
+
+# Copy go.mod first (needed to resolve dependencies)
+COPY go.mod ./
+RUN echo "📝 go.mod copied successfully"
+
+# Copy entire source code (so tidy can see imports)
+COPY . .
+RUN echo "📦 Source code copied"
+
+# Run 'go mod tidy' to download dependencies and generate go.sum
+RUN echo "⚡ Running go mod tidy..." \
+    && go mod tidy \
+    && echo "✅ Dependencies downloaded and go.sum created if missing"
+
+
+# Build the Go binary from main.go
+RUN echo "🏗️ Building connector binary..." \
+    && go build -o connector ./main.go \
+    && echo "✅ Binary built successfully"
+
+# ===============================================
+# Stage 2: Minimal runtime image
+# ===============================================
+FROM alpine:3.18
+
+# Install certificates for HTTPS requests (needed by the app if making HTTPS calls)
+RUN apk add --no-cache ca-certificates
+
+# Set working directory
+WORKDIR /app
+
+# Copy the compiled Go binary from the builder stage
+COPY --from=builder /app/connector .
+
+# Default command to run the binary when container starts
+CMD ["./connector"]
+
+
+================================================================================
+FILE: services/connector-mock/go.mod
+================================================================================
+
+module github.com/you/payment-gateway-connector
+
+go 1.21
+
+require github.com/lib/pq v1.10.7
+
+
+================================================================================
+FILE: services/router-service/main.go
+================================================================================
+
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"log"
+	"net/http"
+	"os"
+	"time"
+
+	_ "github.com/lib/pq"
+	"github.com/google/uuid"
+)
+
+type PaymentRequest struct {
+	IdempotencyKey string          `json:"idempotency_key"`
+	MerchantID     string          `json:"merchant_id"`
+	Amount         int64           `json:"amount"`
+	Currency       string          `json:"currency"`
+	PaymentMethod  json.RawMessage `json:"payment_method"`
+}
+
+type PaymentResponse struct {
+	PaymentID string `json:"payment_id"`
+	Status    string `json:"status"`
+}
+
+var db *sql.DB
+
+func main() {
+	pg := os.Getenv("PG_DSN")
+	if pg == "" {
+		pg = "host=postgres user=postgres password=postgres dbname=payments_dev sslmode=disable"
+	}
+	var err error
+	db, err = sql.Open("postgres", pg)
+	if err != nil {
+		log.Fatal("db connect:", err)
+	}
+	// simple ping
+	for i := 0; i < 10; i++ {
+		if err = db.Ping(); err == nil {
+			break
+		}
+		log.Println("waiting for db...", err)
+		time.Sleep(2 * time.Second)
+	}
+	http.HandleFunc("/v1/payments", handlePayment)
+	log.Println("router service listening on :8090")
+	log.Fatal(http.ListenAndServe(":8090", nil))
+}
+
+func handlePayment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+		return
+	}
+	var req PaymentRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad json:"+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.IdempotencyKey == "" {
+		http.Error(w, "idempotency_key required", http.StatusBadRequest)
+		return
+	}
+	// check idempotency
+	var existingID string
+	err := db.QueryRow("SELECT id FROM payments WHERE idempotency_key = $1 LIMIT 1", req.IdempotencyKey).Scan(&existingID)
+	if err == nil {
+		// found
+		resp := PaymentResponse{PaymentID: existingID, Status: "already_exists"}
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(resp)
+		return
+	}
+
+	paymentID := "pay_" + uuid.New().String()
+	now := time.Now()
+	paymentMethodJson := req.PaymentMethod
+	_, err = db.Exec(
+		`INSERT INTO payments(id, idempotency_key, merchant_id, amount_bigint, currency, payment_method, status, created_at, updated_at)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		paymentID, req.IdempotencyKey, req.MerchantID, req.Amount, req.Currency, paymentMethodJson, "pending", now, now,
+	)
+	if err != nil {
+		http.Error(w, "db insert:"+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusAccepted)
+	json.NewEncoder(w).Encode(PaymentResponse{PaymentID: paymentID, Status: "accepted"})
+}
+
+
+================================================================================
+FILE: services/router-service/Dockerfile
+================================================================================
+
+# ===============================================
+# Stage 1: Builder — Compile Go binary
+# ===============================================
+FROM golang:1.21-alpine AS builder
+
+# Install git and ca-certificates (required for fetching Go modules)
+RUN apk add --no-cache git ca-certificates
+
+# Set working directory inside container
+WORKDIR /app
+
+# Copy go.mod first (needed to resolve dependencies)
+COPY go.mod ./
+RUN echo "📝 go.mod copied successfully"
+
+# Copy entire source code (so tidy can see imports)
+COPY . .
+RUN echo "📦 Source code copied"
+
+# Run 'go mod tidy' to download dependencies and generate go.sum
+RUN echo "⚡ Running go mod tidy..." \
+    && go mod tidy \
+    && echo "✅ Dependencies downloaded and go.sum created if missing"
+
+
+# Build the Go binary from main.go
+RUN echo "🏗️ Building router binary..." \
+    && go build -o router ./main.go \
+    && echo "✅ Binary built successfully"
+
+# ===============================================
+# Stage 2: Minimal runtime image
+# ===============================================
+FROM alpine:3.18
+
+# Install certificates for HTTPS requests (needed by the app if making HTTPS calls)
+RUN apk add --no-cache ca-certificates
+
+# Set working directory
+WORKDIR /app
+
+# Copy the compiled Go binary from the builder stage
+COPY --from=builder /app/router .
+
+# Expose the port that router service will listen on
+EXPOSE 8090
+
+# Default command to run the binary when container starts
+CMD ["./router"]
+
+
+================================================================================
+FILE: services/router-service/go.mod
+================================================================================
+
+module github.com/you/payment-gateway-router
+
+go 1.21
+
+require (
+	github.com/google/uuid v1.3.0
+	github.com/lib/pq v1.10.7
+)
+
+
+================================================================================
+END OF PROJECT CONTENTS
+================================================================================
